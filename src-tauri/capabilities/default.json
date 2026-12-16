@@ -1,0 +1,7 @@
+{
+  "$schema": "https://schema.tauri.app/capability/2",
+  "identifier": "default",
+  "description": "默认窗口权限：核心能力与文件对话框",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

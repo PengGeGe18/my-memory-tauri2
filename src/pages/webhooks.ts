@@ -1,0 +1,168 @@
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import { createWebhook, deleteWebhook, listWebhooks, testWebhook } from "../api";
+import { go, toast } from "../app";
+import { t, webhookTypeChoices, webhookTypeLabel } from "../i18n";
+import type { WebhookView } from "../types";
+import { esc, icon, tileColor, truncate } from "../util";
+
+function webhookCard(view: WebhookView, index: number): string {
+  return `<article class="card webhook-card" data-id="${esc(view.webhook.id)}">
+      <div class="plan-head">
+        <div class="tile" style="background:${tileColor(index)}">✉</div>
+        <div class="plan-main">
+          <h3 class="plan-title">${esc(view.webhook.name)}</h3>
+          <div class="plan-next">${esc(truncate(view.webhook.url, 56))}</div>
+          <div class="plan-cycle">${esc(
+            t(
+              `类型  ${webhookTypeLabel(view.webhook.type)}    ·    被 ${view.used} 个提醒使用`,
+              `Type  ${webhookTypeLabel(view.webhook.type)}    ·    Used by ${view.used} reminders`,
+            ),
+          )}</div>
+        </div>
+        <div class="plan-actions">
+          <button data-action="test">${icon("send", 16)}<span>${esc(t("测试", "Test"))}</span></button>
+          <button class="danger" data-action="delete">${icon("trash", 16)}<span>${esc(t("删除", "Delete"))}</span></button>
+        </div>
+      </div>
+    </article>`;
+}
+
+export async function renderWebhooks(host: HTMLElement) {
+  let views: WebhookView[];
+  try {
+    views = await listWebhooks();
+  } catch (err) {
+    host.innerHTML = `<div class="card error-text">${esc(String(err))}</div>`;
+    return;
+  }
+
+  host.innerHTML = `
+    <div class="scroll" id="webhook-scroll">
+      ${
+        views.length === 0
+          ? `<div class="empty">
+              <div class="empty-title">${esc(t("暂无 Webhook", "No webhooks yet"))}</div>
+              <div class="empty-hint">${esc(
+                t("点击右下角「新增 Webhook」添加可复用的通知地址", 'Click "New Webhook" at the bottom right to add one'),
+              )}</div>
+            </div>`
+          : views.map(webhookCard).join("")
+      }
+    </div>
+    <div class="footer">
+      <button id="btn-webhook-refresh">${icon("refresh", 16)}<span>${esc(t("刷新", "Refresh"))}</span></button>
+      <span class="spacer"></span>
+      <button id="btn-webhook-add" class="primary">${icon("plus", 16)}<span>${esc(
+        t("新增 Webhook", "New Webhook"),
+      )}</span></button>
+    </div>`;
+
+  host.querySelector("#btn-webhook-refresh")!.addEventListener("click", () => void renderWebhooks(host));
+  host.querySelector("#btn-webhook-add")!.addEventListener("click", () => go("webhook-add"));
+
+  host.querySelector("#webhook-scroll")!.addEventListener("click", async (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-action]");
+    if (!btn) return;
+    const card = btn.closest<HTMLElement>(".webhook-card");
+    const view = views.find((v) => v.webhook.id === card?.dataset.id);
+    if (!view) return;
+
+    try {
+      if (btn.dataset.action === "test") {
+        await testWebhook(view.webhook.url, view.webhook.type);
+        toast(t("Webhook 测试消息已发送", "Test webhook message sent"));
+      } else if (btn.dataset.action === "delete") {
+        const ok = await ask(
+          t(
+            `确定删除「${view.webhook.name}」？使用它的提醒将保留原地址。`,
+            `Delete "${view.webhook.name}"? Reminders using it keep the URL.`,
+          ),
+          { title: t("删除 Webhook", "Delete webhook"), kind: "warning" },
+        );
+        if (!ok) return;
+        await deleteWebhook(view.webhook.id);
+        await renderWebhooks(host);
+      }
+    } catch (err) {
+      await message(String(err), { title: t("操作失败", "Action failed"), kind: "error" });
+    }
+  });
+}
+
+export async function renderWebhookAdd(host: HTMLElement) {
+  const typeOptions = webhookTypeChoices()
+    .map((c) => `<option value="${esc(c.key)}">${esc(c.title)}</option>`)
+    .join("");
+
+  host.innerHTML = `
+    <div class="scroll">
+      <div class="card">
+        <div class="card-title"><span class="dot"></span>${esc(t("Webhook 信息", "Webhook info"))}</div>
+        <div class="grid2">
+          <div class="field">
+            <label class="field-label" for="w-name">${esc(t("名称 *", "Name *"))}</label>
+            <div class="control">
+              <input id="w-name" maxlength="40" placeholder="${esc(t("例如：团队群通知", "e.g. Team alerts"))}" />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="w-type">${esc(t("类型", "Type"))}</label>
+            <div class="control">
+              <select id="w-type">${typeOptions}</select>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="w-url">${esc(t("Webhook 地址 *", "Webhook URL *"))}</label>
+          <div class="control">
+            <input id="w-url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
+          </div>
+        </div>
+      </div>
+      <p class="hint">${esc(
+        t(
+          "支持钉钉、企业微信、飞书及通用 JSON 地址；类型选「自动识别」时会根据地址自动判断。",
+          'Supports DingTalk, WeCom, Feishu and generic JSON endpoints; "Auto detect" infers the type from the URL.',
+        ),
+      )}</p>
+    </div>
+    <div class="footer">
+      <span class="spacer"></span>
+      <button id="w-cancel">${esc(t("取消", "Cancel"))}</button>
+      <button id="w-save" class="primary">${icon("check", 16)}<span>${esc(t("保存", "Save"))}</span></button>
+    </div>`;
+
+  host.querySelector("#w-cancel")!.addEventListener("click", () => go("webhooks"));
+
+  let submitting = false;
+  host.querySelector("#w-save")!.addEventListener("click", async () => {
+    if (submitting) return;
+    const name = host.querySelector<HTMLInputElement>("#w-name")!.value.trim();
+    const url = host.querySelector<HTMLInputElement>("#w-url")!.value.trim();
+    const kind = host.querySelector<HTMLSelectElement>("#w-type")!.value;
+
+    if (!name) {
+      await message(t("名称不能为空", "Name is required"), {
+        title: t("无法保存", "Cannot save"),
+        kind: "warning",
+      });
+      return;
+    }
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+      await message(t("Webhook 需以 http:// 或 https:// 开头", "Webhook must start with http:// or https://"), {
+        title: t("无法保存", "Cannot save"),
+        kind: "warning",
+      });
+      return;
+    }
+
+    submitting = true;
+    try {
+      await createWebhook(name, url, kind);
+      go("webhooks");
+    } catch (err) {
+      submitting = false;
+      void message(String(err), { title: t("保存失败", "Save failed"), kind: "error" });
+    }
+  });
+}

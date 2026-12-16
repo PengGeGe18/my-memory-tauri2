@@ -1,0 +1,589 @@
+use crate::engine::CalendarState;
+use crate::holiday::{self, Calendar};
+use crate::model::{
+    is_cycle, is_repeat_type, is_weekday_cycle, new_id, Db, LogEntry, Plan, Settings, Webhook,
+};
+use crate::schedule;
+use crate::store::Store;
+use crate::webhook;
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// 应用共享状态
+pub struct AppState {
+    pub store: Arc<Store>,
+    pub calendar: Arc<CalendarState>,
+    pub dir: String,
+}
+
+/// 提醒列表视图：计划 + 通知记录 + 下次提醒时间
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanView {
+    pub plan: Plan,
+    pub logs: Vec<LogEntry>,
+    pub next_time: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookView {
+    pub webhook: Webhook,
+    pub used: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HolidaySummary {
+    pub count: usize,
+    pub updated_at: Option<String>,
+    pub synced: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEvent {
+    pub date: String,
+    pub time: String,
+    pub title: String,
+    pub count: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportStats {
+    pub plans: usize,
+    pub webhooks: usize,
+}
+
+/// 新增提醒的输入
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewPlanInput {
+    pub title: String,
+    #[serde(default)]
+    pub content: String,
+    pub cycle: String,
+    #[serde(default = "one")]
+    pub cycle_num: i64,
+    #[serde(default)]
+    pub repeat_num: i64,
+    #[serde(default)]
+    pub repeat_type: String,
+    pub start_time: String,
+    #[serde(default)]
+    pub stop_time: Option<String>,
+    #[serde(default)]
+    pub webhook_id: Option<String>,
+}
+
+fn one() -> i64 {
+    1
+}
+
+/// 解析前端传入的本地时间，支持 RFC3339、日期时间与纯日期
+fn parse_local_time(value: &str) -> Result<DateTime<Local>, String> {
+    let value = value.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(value) {
+        return Ok(dt.with_timezone(&Local));
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(value, fmt) {
+            return naive
+                .and_local_timezone(Local)
+                .single()
+                .ok_or_else(|| "本地时间解析失败".to_string());
+        }
+    }
+    if let Ok(day) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return day
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .single()
+            .ok_or_else(|| "本地时间解析失败".to_string());
+    }
+    Err(format!("无法解析时间「{value}」"))
+}
+
+fn find_webhook(db: &Db, id: &str) -> Option<Webhook> {
+    db.webhooks.iter().find(|w| w.id == id).cloned()
+}
+
+/// 提醒列表：附带每个提醒的通知记录（按触发时间倒序）
+#[tauri::command]
+pub fn list_plans(state: tauri::State<'_, AppState>) -> Result<Vec<PlanView>, String> {
+    let (db, _) = state.store.read()?;
+    let mut logs_by_plan: HashMap<String, Vec<LogEntry>> = HashMap::new();
+    for entry in state.store.tail_logs(0) {
+        logs_by_plan
+            .entry(entry.plan_id.clone())
+            .or_default()
+            .push(entry);
+    }
+    for list in logs_by_plan.values_mut() {
+        list.sort_by(|a, b| b.occur_time.cmp(&a.occur_time));
+    }
+
+    Ok(db
+        .plans
+        .into_iter()
+        .map(|plan| {
+            let next_time = if !plan.finished {
+                Some(schedule::occurrence(&plan).to_rfc3339())
+            } else {
+                None
+            };
+            let logs = logs_by_plan.remove(&plan.id).unwrap_or_default();
+            PlanView {
+                plan,
+                logs,
+                next_time,
+            }
+        })
+        .collect())
+}
+
+/// 创建提醒
+#[tauri::command]
+pub fn create_plan(state: tauri::State<'_, AppState>, input: NewPlanInput) -> Result<Plan, String> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err("标题不能为空".to_string());
+    }
+    if !is_cycle(&input.cycle) {
+        return Err(format!("不支持的周期「{}」", input.cycle));
+    }
+
+    let mut cycle_num = input.cycle_num;
+    if is_weekday_cycle(&input.cycle) {
+        cycle_num = 1;
+    } else if cycle_num < 1 {
+        return Err("周期倍数必须为正整数".to_string());
+    }
+
+    if !(0..=100).contains(&input.repeat_num) {
+        return Err("额外提醒次数需为 0-100".to_string());
+    }
+    if input.repeat_num > 0 && !is_repeat_type(&input.repeat_type) {
+        return Err("请选择合法的额外提醒间隔".to_string());
+    }
+
+    let start_time = parse_local_time(&input.start_time)?;
+    let stop_time = match input.stop_time.as_deref() {
+        Some(s) if !s.trim().is_empty() => {
+            let t = parse_local_time(s)?;
+            if t <= start_time {
+                return Err("停止时间必须晚于开始时间".to_string());
+            }
+            Some(t)
+        }
+        _ => None,
+    };
+
+    let (db, _) = state.store.read()?;
+    let hook = match input.webhook_id.as_deref() {
+        Some(id) if !id.is_empty() => {
+            Some(find_webhook(&db, id).ok_or_else(|| format!("未找到 Webhook {id}"))?)
+        }
+        _ => None,
+    };
+
+    let now = Local::now();
+    let mut plan = Plan {
+        id: new_id(),
+        title,
+        content: input.content.trim().to_string(),
+        enabled: true,
+        finished: false,
+        cycle: input.cycle,
+        cycle_num,
+        repeat_num: input.repeat_num,
+        repeat_type: if input.repeat_num > 0 {
+            input.repeat_type
+        } else {
+            String::new()
+        },
+        start_time,
+        stop_time,
+        webhook_id: String::new(),
+        webhook: String::new(),
+        webhook_type: webhook::TYPE_AUTO.to_string(),
+        main_time: start_time,
+        version: 1,
+        version_count: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    if let Some(hook) = &hook {
+        plan.webhook_id = hook.id.clone();
+        plan.webhook = hook.url.clone();
+        plan.webhook_type = hook.kind.clone();
+    }
+
+    let cal: Option<Calendar> = state.calendar.get();
+    plan.main_time = schedule::first_main(&plan, cal.as_ref());
+    schedule::fast_forward(&mut plan, now - chrono::Duration::seconds(60), cal.as_ref())?;
+
+    let mut output = plan.clone();
+    state.store.mutate(|db| {
+        // 理论上 ID 冲突概率极低，冲突时重新生成
+        while db.plans.iter().any(|p| p.id == output.id) {
+            output.id = new_id();
+            plan.id = output.id.clone();
+        }
+        db.plans.push(plan.clone());
+        true
+    })?;
+
+    Ok(output)
+}
+
+/// 启用 / 停用提醒
+#[tauri::command]
+pub fn toggle_plan(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let cal: Option<Calendar> = state.calendar.get();
+    let now = Local::now();
+    let mut found = false;
+    state.store.mutate(|db| {
+        for plan in db.plans.iter_mut() {
+            if plan.id != id {
+                continue;
+            }
+            found = true;
+            if plan.finished {
+                // 已结束的提醒：重新启用并跳到下一次有效时间
+                plan.enabled = true;
+                plan.finished = false;
+                let _ =
+                    schedule::fast_forward(plan, now - chrono::Duration::seconds(60), cal.as_ref());
+            } else {
+                plan.enabled = !plan.enabled;
+                if plan.enabled {
+                    plan.finished = false;
+                    let _ = schedule::fast_forward(
+                        plan,
+                        now - chrono::Duration::seconds(60),
+                        cal.as_ref(),
+                    );
+                }
+            }
+            plan.updated_at = now;
+            return true;
+        }
+        false
+    })?;
+    if !found {
+        return Err(format!("未找到提醒 {id}"));
+    }
+    Ok(())
+}
+
+/// 删除提醒
+#[tauri::command]
+pub fn delete_plan(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut found = false;
+    state.store.mutate(|db| {
+        let before = db.plans.len();
+        db.plans.retain(|p| p.id != id);
+        found = db.plans.len() != before;
+        found
+    })?;
+    if !found {
+        return Err(format!("未找到提醒 {id}"));
+    }
+    Ok(())
+}
+
+/// 按给定顺序持久化提醒排序
+#[tauri::command]
+pub fn reorder_plans(state: tauri::State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    let order: HashMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    state.store.mutate(|db| {
+        db.plans
+            .sort_by_key(|p| order.get(p.id.as_str()).copied().unwrap_or(usize::MAX));
+        true
+    })?;
+    Ok(())
+}
+
+/// 测试 Webhook 地址
+#[tauri::command]
+pub async fn test_webhook(url: String, kind: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        webhook::send(
+            &url,
+            &kind,
+            &webhook::Message::simple("测试提醒", "这是一条 Webhook 测试消息"),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Webhook 列表，附带被多少个提醒使用
+#[tauri::command]
+pub fn list_webhooks(state: tauri::State<'_, AppState>) -> Result<Vec<WebhookView>, String> {
+    let (db, _) = state.store.read()?;
+    Ok(db
+        .webhooks
+        .iter()
+        .map(|w| WebhookView {
+            webhook: w.clone(),
+            used: db.plans.iter().filter(|p| p.webhook_id == w.id).count(),
+        })
+        .collect())
+}
+
+/// 新增 Webhook
+#[tauri::command]
+pub fn create_webhook(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    url: String,
+    kind: String,
+) -> Result<Webhook, String> {
+    let name = name.trim().to_string();
+    let url = url.trim().to_string();
+    if name.is_empty() {
+        return Err("名称不能为空".to_string());
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("Webhook 需以 http:// 或 https:// 开头".to_string());
+    }
+    let kind = if webhook::valid_type(&kind) {
+        kind
+    } else {
+        webhook::TYPE_AUTO.to_string()
+    };
+
+    let (db, _) = state.store.read()?;
+    if db.webhooks.iter().any(|w| w.name == name) {
+        return Err(format!("名称「{name}」已存在"));
+    }
+
+    let now = Local::now();
+    let hook = Webhook {
+        id: new_id(),
+        name,
+        url,
+        kind,
+        created_at: now,
+        updated_at: now,
+    };
+    let saved = hook.clone();
+    state.store.mutate(|db| {
+        db.webhooks.push(hook);
+        true
+    })?;
+    Ok(saved)
+}
+
+/// 删除 Webhook，使用它的提醒保留原地址
+#[tauri::command]
+pub fn delete_webhook(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut found = false;
+    state.store.mutate(|db| {
+        let before = db.webhooks.len();
+        db.webhooks.retain(|w| w.id != id);
+        found = db.webhooks.len() != before;
+        for plan in db.plans.iter_mut() {
+            if plan.webhook_id == id {
+                plan.webhook_id.clear();
+            }
+        }
+        found
+    })?;
+    if !found {
+        return Err(format!("未找到 Webhook {id}"));
+    }
+    Ok(())
+}
+
+/// 读取语言设置
+#[tauri::command]
+pub fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
+    state.store.read_settings()
+}
+
+/// 保存语言设置
+#[tauri::command]
+pub fn set_language(
+    state: tauri::State<'_, AppState>,
+    language: String,
+) -> Result<Settings, String> {
+    let language = if language == "en" { "en" } else { "zh" };
+    let settings = Settings {
+        language: language.to_string(),
+    };
+    state.store.write_settings(&settings)?;
+    Ok(settings)
+}
+
+/// 节假日缓存摘要
+#[tauri::command]
+pub fn holiday_summary(state: tauri::State<'_, AppState>) -> Result<HolidaySummary, String> {
+    let cal = state.store.read_holidays()?;
+    Ok(match cal {
+        Some(cal) if cal.count() > 0 => HolidaySummary {
+            count: cal.count(),
+            updated_at: Some(cal.updated_at.to_rfc3339()),
+            synced: true,
+        },
+        _ => HolidaySummary {
+            count: 0,
+            updated_at: None,
+            synced: false,
+        },
+    })
+}
+
+/// 节假日条目（key 为 yyyymmdd），用于日历着色
+#[tauri::command]
+pub fn holiday_entries(
+    state: tauri::State<'_, AppState>,
+) -> Result<HashMap<String, String>, String> {
+    Ok(state
+        .store
+        .read_holidays()?
+        .map(|c| c.entries)
+        .unwrap_or_default())
+}
+
+/// 从苹果 iCloud 同步法定节假日
+#[tauri::command]
+pub async fn sync_holidays(state: tauri::State<'_, AppState>) -> Result<HolidaySummary, String> {
+    let store = state.store.clone();
+    let calendar = state.calendar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cal = holiday::download(holiday::DEFAULT_URL)?;
+        store.write_holidays(&cal)?;
+        let summary = HolidaySummary {
+            count: cal.count(),
+            updated_at: Some(cal.updated_at.to_rfc3339()),
+            synced: true,
+        };
+        calendar.set(cal);
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 预览接下来 days 天内的提醒，同一天同一提醒合并计数
+#[tauri::command]
+pub fn preview_events(
+    state: tauri::State<'_, AppState>,
+    days: i64,
+) -> Result<Vec<PreviewEvent>, String> {
+    let (db, _) = state.store.read()?;
+    let cal: Option<Calendar> = state.calendar.get();
+    let now = Local::now();
+    let to = now + chrono::Duration::days(days.clamp(1, 400));
+
+    let mut events: HashMap<(String, String), PreviewEvent> = HashMap::new();
+    for plan in &db.plans {
+        if !plan.enabled || plan.finished {
+            continue;
+        }
+        schedule::iterate(plan, now, to, cal.as_ref(), 200_000, |t| {
+            let date = t.format("%Y-%m-%d").to_string();
+            let key = (date.clone(), plan.id.clone());
+            match events.get_mut(&key) {
+                Some(event) => event.count += 1,
+                None => {
+                    events.insert(
+                        key,
+                        PreviewEvent {
+                            date,
+                            time: t.format("%H:%M").to_string(),
+                            title: plan.title.clone(),
+                            count: 1,
+                        },
+                    );
+                }
+            }
+            true
+        });
+    }
+
+    let mut out: Vec<PreviewEvent> = events.into_values().collect();
+    out.sort_by(|a, b| {
+        (&a.date, &a.time, &a.title, a.count).cmp(&(&b.date, &b.time, &b.title, b.count))
+    });
+    Ok(out)
+}
+
+/// 数据目录
+#[tauri::command]
+pub fn data_dir(state: tauri::State<'_, AppState>) -> String {
+    state.dir.clone()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupFile {
+    version: u32,
+    exported_at: DateTime<Local>,
+    plans: Vec<Plan>,
+    webhooks: Vec<Webhook>,
+}
+
+/// 导入兼容旧版备份：忽略 version / exportedAt 等元信息
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupIn {
+    #[serde(default)]
+    plans: Vec<Plan>,
+    #[serde(default)]
+    webhooks: Vec<Webhook>,
+}
+
+/// 导出提醒与 Webhook 配置
+#[tauri::command]
+pub fn export_backup(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
+    let (db, _) = state.store.read()?;
+    let backup = BackupFile {
+        version: 1,
+        exported_at: Local::now(),
+        plans: db.plans,
+        webhooks: db.webhooks,
+    };
+    let bytes = serde_json::to_vec_pretty(&backup).map_err(|e| format!("序列化备份失败: {e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("写入备份文件失败: {e}"))
+}
+
+/// 导入备份并覆盖当前数据
+#[tauri::command]
+pub fn import_backup(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<ImportStats, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取备份文件失败: {e}"))?;
+    let backup: BackupIn =
+        serde_json::from_slice(&bytes).map_err(|e| format!("解析备份文件失败: {e}"))?;
+
+    let stats = ImportStats {
+        plans: backup.plans.len(),
+        webhooks: backup.webhooks.len(),
+    };
+    let plans = backup.plans;
+    let webhooks = backup.webhooks;
+    state.store.mutate(|db| {
+        db.plans = plans;
+        db.webhooks = webhooks;
+        true
+    })?;
+    Ok(stats)
+}

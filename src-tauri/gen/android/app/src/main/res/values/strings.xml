@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">"my-memory"</string>
+    <string name="main_activity_title">"my-memory"</string>
+</resources>
