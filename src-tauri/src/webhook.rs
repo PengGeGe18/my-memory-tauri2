@@ -39,6 +39,20 @@ pub fn valid_type(kind: &str) -> bool {
     )
 }
 
+/// 校验 Webhook 地址：仅允许 http/https，且必须包含主机名
+pub fn valid_url(url: &str) -> bool {
+    let lower = url.trim().to_lowercase();
+    let rest = match lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.contains(char::is_whitespace)
+}
+
 /// 根据地址自动识别 Webhook 类型
 pub fn detect(url: &str) -> &'static str {
     let lower = url.to_lowercase();

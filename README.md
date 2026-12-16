@@ -170,9 +170,10 @@ npm run tauri icon app-icon.png
 
 ### `ci.yml`
 
-- 触发：`push`（main/master、`v*` 标签）与 Pull Request
-- **desktop**：`macos-latest` / `ubuntu-22.04` / `windows-latest` 矩阵构建，上传 dmg、AppImage、deb、msi、exe 等产物
-- **android**：Ubuntu 22.04 上安装 JDK 17、SDK 34、NDK 26.1，运行 `tauri android init --ci` 后构建 APK
+- 触发：`push` 到 main/master 与 Pull Request（不响应标签）
+- **frontend**：`npm ci` → `tsc --noEmit` → `npm run build`
+- **rust**：macOS / Ubuntu / Windows 三平台矩阵执行 `cargo test`
+- 日常 CI 只做检查与测试，不构建任何安装包，发布构建全部交给 `release.yml`
 
 ### `release.yml`
 

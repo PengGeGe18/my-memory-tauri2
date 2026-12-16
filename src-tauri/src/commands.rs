@@ -359,8 +359,8 @@ pub fn create_webhook(
     if name.is_empty() {
         return Err("名称不能为空".to_string());
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Webhook 需以 http:// 或 https:// 开头".to_string());
+    if !webhook::valid_url(&url) {
+        return Err("Webhook 需为合法的 http:// 或 https:// 地址".to_string());
     }
     let kind = if webhook::valid_type(&kind) {
         kind
@@ -564,15 +564,67 @@ pub fn export_backup(state: tauri::State<'_, AppState>, path: String) -> Result<
     std::fs::write(&path, bytes).map_err(|e| format!("写入备份文件失败: {e}"))
 }
 
+/// 导入备份文件大小上限
+const MAX_BACKUP_BYTES: u64 = 10 * 1024 * 1024;
+
+/// 导入前校验结构与关键字段，避免损坏文件覆盖现有数据
+fn validate_backup(backup: &BackupIn) -> Result<(), String> {
+    if backup.plans.len() > 5000 {
+        return Err("备份中的提醒数量超过 5000 条".to_string());
+    }
+    if backup.webhooks.len() > 1000 {
+        return Err("备份中的 Webhook 数量超过 1000 条".to_string());
+    }
+
+    let mut plan_ids = std::collections::HashSet::new();
+    for p in &backup.plans {
+        if p.id.trim().is_empty() {
+            return Err("备份中存在空的提醒 ID".to_string());
+        }
+        if !plan_ids.insert(p.id.as_str()) {
+            return Err(format!("备份中存在重复的提醒 ID「{}」", p.id));
+        }
+        if !is_cycle(&p.cycle) {
+            return Err(format!("提醒「{}」的周期「{}」不受支持", p.title, p.cycle));
+        }
+        if !p.webhook.is_empty() && !webhook::valid_url(&p.webhook) {
+            return Err(format!("提醒「{}」的 Webhook 地址无效", p.title));
+        }
+    }
+
+    let mut hook_ids = std::collections::HashSet::new();
+    for w in &backup.webhooks {
+        if w.id.trim().is_empty() {
+            return Err("备份中存在空的 Webhook ID".to_string());
+        }
+        if !hook_ids.insert(w.id.as_str()) {
+            return Err(format!("备份中存在重复的 Webhook ID「{}」", w.id));
+        }
+        if !webhook::valid_url(&w.url) {
+            return Err(format!("Webhook「{}」的地址无效", w.name));
+        }
+    }
+    Ok(())
+}
+
 /// 导入备份并覆盖当前数据
 #[tauri::command]
 pub fn import_backup(
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<ImportStats, String> {
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > MAX_BACKUP_BYTES {
+            return Err("备份文件超过 10MB，已拒绝导入".to_string());
+        }
+    }
     let bytes = std::fs::read(&path).map_err(|e| format!("读取备份文件失败: {e}"))?;
+    if bytes.len() as u64 > MAX_BACKUP_BYTES {
+        return Err("备份文件超过 10MB，已拒绝导入".to_string());
+    }
     let backup: BackupIn =
         serde_json::from_slice(&bytes).map_err(|e| format!("解析备份文件失败: {e}"))?;
+    validate_backup(&backup)?;
 
     let stats = ImportStats {
         plans: backup.plans.len(),

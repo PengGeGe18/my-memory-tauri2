@@ -6,6 +6,7 @@ use crate::webhook;
 use chrono::{DateTime, Local};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -14,6 +15,9 @@ use tauri_plugin_notification::NotificationExt;
 
 /// 启动时，早于 now-grace 的提醒视为错过并跳过，避免停机后集中补发
 const MISS_GRACE_SECS: i64 = 60;
+
+/// 待发送提醒队列容量，队列满时退回控制台而不是阻塞调度线程
+const SEND_QUEUE_CAP: usize = 64;
 
 /// 法定节假日缓存的同步间隔
 const HOLIDAY_SYNC_INTERVAL: Duration = Duration::from_secs(12 * 3600);
@@ -45,6 +49,12 @@ impl CalendarState {
     }
 }
 
+/// 一次待发送的提醒
+struct Job {
+    plan: Plan,
+    occ: DateTime<Local>,
+}
+
 /// 本地提醒调度引擎
 pub struct Engine {
     app: AppHandle,
@@ -52,17 +62,24 @@ pub struct Engine {
     db: Db,
     hash: String,
     calendar: Arc<CalendarState>,
+    tx: SyncSender<Job>,
+    /// 最近一次观测到的本地时区偏移（秒），用于感知时区变化
+    offset: i32,
 }
 
 /// 启动调度引擎（独立线程，随进程退出）
 pub fn start(app: AppHandle, store: Arc<Store>, calendar: Arc<CalendarState>) {
     thread::spawn(move || {
+        let (tx, rx) = sync_channel::<Job>(SEND_QUEUE_CAP);
+        spawn_sender(app.clone(), store.clone(), rx);
         let mut engine = Engine {
             app,
             store,
             db: Db::default(),
             hash: String::new(),
             calendar,
+            tx,
+            offset: Local::now().offset().local_minus_utc(),
         };
         if let Err(err) = engine.reload() {
             eprintln!("读取计划文件失败: {err}");
@@ -198,8 +215,19 @@ impl Engine {
             self.reschedule_all();
         }
 
+        let offset = now.offset().local_minus_utc();
+        if offset != self.offset {
+            self.offset = offset;
+            println!(
+                "[时区] 检测到本地时区偏移变为 UTC{:+}，已重新校正工作日计划（已保存的提醒按原时刻保留）",
+                offset / 3600
+            );
+            self.reschedule_all();
+        }
+
         let cal = self.cal();
         let mut states: HashMap<String, PlanState> = HashMap::new();
+        let mut jobs: Vec<Job> = Vec::new();
         let mut changed = false;
 
         for i in 0..self.db.plans.len() {
@@ -213,10 +241,16 @@ impl Engine {
                 if occ > now {
                     break;
                 }
-                self.dispatch(&p, occ);
+                jobs.push(Job {
+                    plan: p.clone(),
+                    occ,
+                });
                 if let Err(err) = schedule::advance_one(&mut p, cal.as_ref()) {
                     eprintln!("计划 {} 计算下一次提醒失败: {err}", p.id);
                     p.finished = true;
+                    states.insert(p.id.clone(), p.state());
+                    self.db.plans[i] = p.clone();
+                    changed = true;
                     break;
                 }
                 states.insert(p.id.clone(), p.state());
@@ -227,8 +261,12 @@ impl Engine {
         }
 
         if changed {
+            // 先落盘再发送：即便进程在发送途中崩溃，重启后也不会重复提醒
             self.save_states(states);
             self.emit_changed();
+            for job in jobs {
+                self.enqueue(job);
+            }
         }
     }
 
@@ -258,64 +296,23 @@ impl Engine {
         self.emit_changed();
     }
 
-    /// 输出提醒：优先发送 Webhook，未配置时优先使用系统通知，失败再退回控制台
-    fn dispatch(&self, p: &Plan, occ: DateTime<Local>) {
-        let suffix = if p.version_count > 0 {
-            format!("（第 {} 次重复）", p.version_count)
-        } else {
-            String::new()
-        };
-
-        let mut entry = LogEntry {
-            time: Local::now(),
-            plan_id: p.id.clone(),
-            title: p.title.clone(),
-            version: p.version,
-            version_count: p.version_count,
-            occur_time: occ,
-            channel: "console".to_string(),
-            ok: true,
-            error: String::new(),
-            missed: false,
-        };
-
-        if !p.webhook.is_empty() {
-            print_reminder(occ, p, &suffix);
-            entry.channel = "webhook".to_string();
-            let msg = webhook::Message {
-                plan_id: p.id.clone(),
-                title: p.title.clone(),
-                content: p.content.clone(),
-                time: occ,
-                version: p.version,
-                version_count: p.version_count,
-            };
-            if let Err(err) = webhook::send(&p.webhook, &p.webhook_type, &msg) {
+    /// 交给独立发送线程；队列满时不阻塞调度，退回控制台并记录
+    fn enqueue(&self, job: Job) {
+        match self.tx.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(job)) => {
+                eprintln!("发送队列已满，提醒「{}」退回控制台输出", job.plan.title);
+                let mut entry = base_entry(&job.plan, job.occ);
                 entry.ok = false;
-                entry.error = err.clone();
-                eprintln!("        Webhook 发送失败: {err}");
-            }
-        } else {
-            let title = format!("{}{}", p.title, suffix);
-            let mut builder = self.app.notification().builder().title(title);
-            if !p.content.is_empty() {
-                builder = builder.body(p.content.clone());
-            }
-            match builder.show() {
-                Ok(()) => {
-                    entry.channel = "system".to_string();
-                }
-                Err(err) => {
-                    // 系统通知不可用时退回控制台输出
-                    entry.channel = "console".to_string();
-                    print_reminder(occ, p, &suffix);
-                    eprintln!("        系统通知发送失败，已退回控制台: {err}");
+                entry.error = "发送队列已满，已退回控制台".to_string();
+                print_reminder(job.occ, &job.plan, &version_suffix(&job.plan));
+                if let Err(err) = self.store.append_logs(std::slice::from_ref(&entry)) {
+                    eprintln!("        写入日志失败: {err}");
                 }
             }
-        }
-
-        if let Err(err) = self.store.append_logs(std::slice::from_ref(&entry)) {
-            eprintln!("        写入日志失败: {err}");
+            Err(TrySendError::Disconnected(job)) => {
+                eprintln!("通知发送线程已退出，提醒「{}」未发送", job.plan.title);
+            }
         }
     }
 
@@ -345,6 +342,85 @@ impl Engine {
 
     fn emit_changed(&self) {
         let _ = self.app.emit("data-changed", ());
+    }
+}
+
+/// 独立的通知发送线程，网络请求不再阻塞调度循环
+fn spawn_sender(app: AppHandle, store: Arc<Store>, rx: Receiver<Job>) {
+    thread::spawn(move || {
+        while let Ok(job) = rx.recv() {
+            deliver(&app, &store, job);
+        }
+    });
+}
+
+fn version_suffix(p: &Plan) -> String {
+    if p.version_count > 0 {
+        format!("（第 {} 次重复）", p.version_count)
+    } else {
+        String::new()
+    }
+}
+
+fn base_entry(p: &Plan, occ: DateTime<Local>) -> LogEntry {
+    LogEntry {
+        time: Local::now(),
+        plan_id: p.id.clone(),
+        title: p.title.clone(),
+        version: p.version,
+        version_count: p.version_count,
+        occur_time: occ,
+        channel: "console".to_string(),
+        ok: true,
+        error: String::new(),
+        missed: false,
+    }
+}
+
+/// 输出提醒：优先发送 Webhook，未配置时优先使用系统通知，失败再退回控制台
+fn deliver(app: &AppHandle, store: &Store, job: Job) {
+    let p = job.plan;
+    let occ = job.occ;
+    let suffix = version_suffix(&p);
+    let mut entry = base_entry(&p, occ);
+
+    if !p.webhook.is_empty() {
+        print_reminder(occ, &p, &suffix);
+        entry.channel = "webhook".to_string();
+        let msg = webhook::Message {
+            plan_id: p.id.clone(),
+            title: p.title.clone(),
+            content: p.content.clone(),
+            time: occ,
+            version: p.version,
+            version_count: p.version_count,
+        };
+        if let Err(err) = webhook::send(&p.webhook, &p.webhook_type, &msg) {
+            entry.ok = false;
+            entry.error = err.clone();
+            eprintln!("        Webhook 发送失败: {err}");
+        }
+    } else {
+        let title = format!("{}{}", p.title, suffix);
+        let mut builder = app.notification().builder().title(title);
+        if !p.content.is_empty() {
+            builder = builder.body(p.content.clone());
+        }
+        match builder.show() {
+            Ok(()) => {
+                entry.channel = "system".to_string();
+            }
+            Err(err) => {
+                // 系统通知不可用时退回控制台输出
+                entry.channel = "console".to_string();
+                print_reminder(occ, &p, &suffix);
+                eprintln!("        系统通知发送失败，已退回控制台: {err}");
+            }
+        }
+    }
+
+    if let Err(err) = store.append_logs(std::slice::from_ref(&entry)) {
+        eprintln!("        写入日志失败: {err}");
     }
 }
 
