@@ -1,5 +1,18 @@
 import { ask, message, open, save } from "@tauri-apps/plugin-dialog";
-import { dataDir, exportBackup, holidaySummary, importBackup, setLanguage, syncHolidays } from "../api";
+import {
+  appVersion,
+  autostartSupported,
+  checkUpdate,
+  dataDir,
+  exportBackup,
+  getAutostart,
+  holidaySummary,
+  importBackup,
+  openUrl,
+  setAutostart,
+  setLanguage,
+  syncHolidays,
+} from "../api";
 import { refresh, toast } from "../app";
 import { formatShort, getLang, setLang, t } from "../i18n";
 import { esc, icon } from "../util";
@@ -19,6 +32,18 @@ export async function renderSettings(host: HTMLElement) {
   } catch (err) {
     host.innerHTML = `<div class="card error-text">${esc(String(err))}</div>`;
     return;
+  }
+
+  let autostartOk = false;
+  let autostartOn = false;
+  let version = "";
+  try {
+    [autostartOk, version] = await Promise.all([autostartSupported(), appVersion()]);
+    if (autostartOk) {
+      autostartOn = await getAutostart();
+    }
+  } catch {
+    // 平台不支持开机自启时保持默认值，不阻断设置页渲染
   }
 
   const isEnglish = getLang() === "en";
@@ -76,6 +101,36 @@ export async function renderSettings(host: HTMLElement) {
       </div>
 
       <div class="card">
+        <div class="card-title"><span class="dot"></span>${esc(t("启动与更新", "Startup & updates"))}</div>
+        ${
+          autostartOk
+            ? `<div class="field">
+          <label class="field-label" for="s-autostart">${esc(t("开机自动启动", "Launch at login"))}</label>
+          <div class="control">
+            <label class="switch">
+              <input type="checkbox" id="s-autostart"${autostartOn ? " checked" : ""} />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>`
+            : ""
+        }
+        <div class="field">
+          <label class="field-label">${esc(t("版本", "Version"))}</label>
+          <div class="control row-between">
+            <span class="secondary-text">${esc(version)}</span>
+            <button id="btn-update">${icon("refresh", 16)}<span>${esc(t("检查更新", "Check updates"))}</span></button>
+          </div>
+        </div>
+        <p class="hint">${esc(
+          t(
+            "开机自启仅在桌面端可用；检查更新会访问 GitHub Releases，发现新版本时打开下载页面。",
+            "Launch at login is desktop-only. Update check queries GitHub Releases and opens the download page when a newer version exists.",
+          ),
+        )}</p>
+      </div>
+
+      <div class="card">
         <div class="card-title"><span class="dot"></span>${esc(t("数据备份", "Backup"))}</div>
         <div class="actions-row">
           <button id="btn-export">${icon("export", 16)}<span>${esc(t("导出数据", "Export"))}</span></button>
@@ -118,6 +173,56 @@ export async function renderSettings(host: HTMLElement) {
     } catch (err) {
       syncBtn.disabled = false;
       await message(String(err), { title: t("同步失败", "Sync failed"), kind: "error" });
+    }
+  });
+
+  const autostartInput = host.querySelector<HTMLInputElement>("#s-autostart");
+  if (autostartInput) {
+    autostartInput.addEventListener("change", async () => {
+      const next = autostartInput.checked;
+      autostartInput.disabled = true;
+      try {
+        await setAutostart(next);
+        toast(
+          next
+            ? t("已开启开机自启", "Launch at login enabled")
+            : t("已关闭开机自启", "Launch at login disabled"),
+        );
+      } catch (err) {
+        autostartInput.checked = !next;
+        await message(String(err), { title: t("设置失败", "Failed"), kind: "error" });
+      } finally {
+        autostartInput.disabled = false;
+      }
+    });
+  }
+
+  const updateBtn = host.querySelector<HTMLButtonElement>("#btn-update")!;
+  updateBtn.addEventListener("click", async () => {
+    updateBtn.disabled = true;
+    try {
+      const info = await checkUpdate();
+      if (info.hasUpdate) {
+        const go = await ask(
+          t(
+            `发现新版本 ${info.latest}（当前 ${info.current}），是否打开下载页面？`,
+            `Version ${info.latest} is available (current ${info.current}). Open the download page?`,
+          ),
+          { title: t("检查更新", "Check for updates"), kind: "info" },
+        );
+        if (go) {
+          await openUrl(info.url);
+        }
+      } else {
+        await message(
+          t(`已是最新版本（${info.current}）`, `You are on the latest version (${info.current}).`),
+          { title: t("检查更新", "Check for updates"), kind: "info" },
+        );
+      }
+    } catch (err) {
+      await message(String(err), { title: t("检查更新失败", "Update check failed"), kind: "error" });
+    } finally {
+      updateBtn.disabled = false;
     }
   });
 

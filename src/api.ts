@@ -7,6 +7,7 @@ import type {
   PlanView,
   PreviewEvent,
   Settings,
+  UpdateInfo,
   Webhook,
   WebhookView,
 } from "./types";
@@ -52,3 +53,16 @@ export const exportBackup = (path: string) => invoke<void>("export_backup", { pa
 
 export const importBackup = (path: string) =>
   invoke<ImportStats>("import_backup", { path });
+
+export const appVersion = () => invoke<string>("app_version");
+
+export const checkUpdate = () => invoke<UpdateInfo>("check_update");
+
+export const openUrl = (url: string) => invoke<void>("open_url", { url });
+
+export const autostartSupported = () => invoke<boolean>("autostart_supported");
+
+export const getAutostart = () => invoke<boolean>("get_autostart");
+
+export const setAutostart = (enabled: boolean) =>
+  invoke<void>("set_autostart", { enabled });

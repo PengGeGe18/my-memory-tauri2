@@ -75,6 +75,14 @@ export interface ImportStats {
   webhooks: number;
 }
 
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  url: string;
+  notes: string;
+  hasUpdate: boolean;
+}
+
 export interface NewPlanInput {
   title: string;
   content?: string;

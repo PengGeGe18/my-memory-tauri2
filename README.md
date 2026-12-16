@@ -2,6 +2,13 @@
 
 本地定时提醒系统，使用 **Tauri 2 + Rust + 原生 TypeScript/Vite** 重构原 Fyne/Go 版本。
 
+## 版本
+
+```
+package.json /Cargo.toml / tauri.conf.json 建议打包前版本号保持一致
+```
+
+
 ## 功能
 
 - 周期提醒：工作日、单休、大小周、年/月/周/日/小时/分钟，支持周期倍数
@@ -109,95 +116,3 @@ npm run tauri android build --apk # 生成 APK
 ```
 
 > 移动端说明：系统托盘、关闭隐藏窗口仅桌面端生效；文件导入导出走系统文件选择器（Android 使用 SAF），如设备不支持会返回错误提示。
-
----
-
-## 二、本地开发与构建
-
-```bash
-npm install          # 安装前端依赖（含 Tauri CLI）
-npm run tauri dev    # 开发模式（Vite + Tauri 热更新）
-npm run tauri build  # 生产构建，产物在 src-tauri/target/release/bundle
-```
-
-单独检查：
-
-```bash
-npx tsc --noEmit                 # 前端类型检查
-cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单元测试（周期计算 / ICS 解析）
-```
-
-生成图标（修改 `app-icon.png` 后执行）：
-
-```bash
-npm run tauri icon app-icon.png
-```
-
----
-
-## 三、目录结构
-
-```
-.
-├── index.html
-├── src/                     # 原生 TypeScript 前端
-│   ├── app.ts               # 路由、侧边栏、事件监听
-│   ├── api.ts               # invoke 封装
-│   ├── i18n.ts              # 中英文文案与周期定义
-│   ├── pages/               # 提醒列表 / 新增 / 预览 / Webhook / 设置
-│   └── style.css            # macOS 风格样式（自适应窗口）
-├── src-tauri/
-│   ├── src/
-│   │   ├── model.rs         # 数据结构（与旧版 JSON 兼容）
-│   │   ├── store.rs         # 文件存储、原子写、文件锁、日志保留
-│   │   ├── schedule.rs      # 周期推进、工作日/大小周、预览
-│   │   ├── holiday.rs       # ICS 解析与同步
-│   │   ├── webhook.rs       # 钉钉/企微/飞书/通用推送
-│   │   ├── engine.rs        # 每秒调度、错过跳过、通知分发
-│   │   ├── commands.rs      # 前端命令
-│   │   └── lib.rs           # 应用启动、托盘、关闭隐藏
-│   ├── capabilities/        # 权限配置
-│   └── tauri.conf.json
-├── .github/workflows/       # ci.yml / release.yml
-└── app-icon.png             # 图标源文件（1024×1024 推荐）
-```
-
----
-
-## 四、GitHub Actions
-
-参考 LibreTV-App 的自动化结构，拆分为两个工作流：
-
-### `ci.yml`
-
-- 触发：`push` 到 main/master 与 Pull Request（不响应标签）
-- **frontend**：`npm ci` → `tsc --noEmit` → `npm run build`
-- **rust**：macOS / Ubuntu / Windows 三平台矩阵执行 `cargo test`
-- 日常 CI 只做检查与测试，不构建任何安装包，发布构建全部交给 `release.yml`
-
-### `release.yml`
-
-- 触发：推送 `v*` 标签（如 `v0.1.0`）
-- 自动把标签版本号写入 `tauri.conf.json` 与 `Cargo.toml`
-- 构建 macOS Universal（ARM64 + x64，`--target universal-apple-darwin`）/ Linux x64 / Windows x64 与 Android，最后用 `softprops/action-gh-release` 发布 Release
-
-可选 Secrets（Android 签名）：
-
-| Secret | 用途 |
-| --- | --- |
-| `ANDROID_SIGNING_KEY_JKS_BASE64` | keystore 的 base64 文本 |
-| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
-| `ANDROID_KEY_ALIAS` | 密钥别名 |
-| `ANDROID_KEY_PASSWORD` | 密钥密码 |
-
-未配置时生成未签名 APK。
-
----
-
-## 五、行为说明
-
-- **通知优先级**：配置了 Webhook 时只发 Webhook；未配置时调用系统通知，失败则写入控制台日志
-- **错过提醒**：应用启动时，早于当前时间 60 秒以上的历史提醒标记为「已跳过」，不会集中补发
-- **日志保留**：每个提醒仅保留最新 50 条通知记录，按触发时间倒序展示
-- **节假日更新**：启动后同步一次，之后每 12 小时刷新；同步成功会顺延落在休息日的主提醒
-- **首次启动**：macOS / Android 需在系统弹窗中允许通知

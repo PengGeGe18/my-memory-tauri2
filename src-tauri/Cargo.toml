@@ -1,6 +1,6 @@
 [package]
 name = "my-memory"
-version = "0.1.0"
+version = "1.0.1"
 description = "本地定时提醒系统"
 authors = ["PengGeGe"]
 edition = "2021"
@@ -17,9 +17,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rand = "0.8"
 dirs = "5"
+
+# 开机自启仅在桌面端可用
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-autostart = "2"

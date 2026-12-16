@@ -639,3 +639,151 @@ pub fn import_backup(
     })?;
     Ok(stats)
 }
+
+/// 应用版本号
+#[tauri::command]
+pub fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 更新检查结果
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current: String,
+    pub latest: String,
+    pub url: String,
+    pub notes: String,
+    pub has_update: bool,
+}
+
+/// 更新来源：GitHub 最新 Release
+const UPDATE_API: &str = "https://api.github.com/repos/PengGeGe18/my-memory-tauri2/releases/latest";
+
+/// 检查是否有新版本
+#[tauri::command]
+pub async fn check_update() -> Result<UpdateInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("my-memory")
+        .build()
+        .map_err(|e| format!("创建请求客户端失败: {e}"))?;
+    let resp = client
+        .get(UPDATE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err("仓库尚未发布任何版本".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("检查更新失败: HTTP {}", status.as_u16()));
+    }
+    let data: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析更新信息失败: {e}"))?;
+    let latest = data
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    if latest.is_empty() {
+        return Err("更新信息缺少版本号".to_string());
+    }
+    let url = data
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let notes = data
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(1000)
+        .collect::<String>();
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    Ok(UpdateInfo {
+        has_update: version_gt(&latest, &current),
+        current,
+        latest,
+        url,
+        notes,
+    })
+}
+
+/// 按数字段比较版本号，忽略预发布后缀
+fn version_gt(latest: &str, current: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        v.split('.')
+            .map(|s| {
+                s.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+    parts(latest) > parts(current)
+}
+
+/// 用系统默认浏览器打开链接
+#[tauri::command]
+pub fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !webhook::valid_url(&url) {
+        return Err("链接无效".to_string());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+/// 当前平台是否支持开机自启
+#[tauri::command]
+pub fn autostart_supported() -> bool {
+    cfg!(desktop)
+}
+
+/// 读取开机自启状态
+#[tauri::command]
+pub fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        app.autolaunch()
+            .is_enabled()
+            .map_err(|e| format!("读取开机自启状态失败: {e}"))
+    }
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Err("当前平台不支持开机自启".to_string())
+    }
+}
+
+/// 开启 / 关闭开机自启
+#[tauri::command]
+pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let manager = app.autolaunch();
+        let result = if enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
+        result.map_err(|e| format!("设置开机自启失败: {e}"))
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, enabled);
+        Err("当前平台不支持开机自启".to_string())
+    }
+}

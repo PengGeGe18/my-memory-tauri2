@@ -25,9 +25,20 @@ fn data_dir() -> Option<PathBuf> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ));
+    }
+
+    builder
         .setup(|app| {
             let dir = data_dir()
                 .or_else(|| app.path().app_config_dir().ok())
@@ -64,6 +75,12 @@ pub fn run() {
             commands::data_dir,
             commands::export_backup,
             commands::import_backup,
+            commands::app_version,
+            commands::check_update,
+            commands::open_url,
+            commands::autostart_supported,
+            commands::get_autostart,
+            commands::set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("启动 my-memory 失败");
