@@ -13,14 +13,14 @@ use std::sync::Arc;
 use store::Store;
 use tauri::Manager;
 
-/// 数据目录：优先环境变量，其次系统配置目录（与旧版保持一致）
+/// 数据目录：优先环境变量，其次系统配置目录
 fn data_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("REMINDER_DATA_DIR") {
         if !dir.trim().is_empty() {
             return Some(PathBuf::from(dir));
         }
     }
-    dirs::config_dir().map(|dir| dir.join("local-reminder"))
+    dirs::config_dir().map(|dir| dir.join("my-memory"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -31,7 +31,7 @@ pub fn run() {
         .setup(|app| {
             let dir = data_dir()
                 .or_else(|| app.path().app_config_dir().ok())
-                .unwrap_or_else(|| PathBuf::from("local-reminder-data"));
+                .unwrap_or_else(|| PathBuf::from("my-memory-data"));
             let store = Arc::new(Store::open(dir.clone())?);
             let calendar = Arc::new(CalendarState::new());
             app.manage(AppState {

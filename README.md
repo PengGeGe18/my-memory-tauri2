@@ -18,9 +18,9 @@
 
 | 平台 | 路径 |
 | --- | --- |
-| macOS | `~/Library/Application Support/local-reminder` |
-| Linux | `~/.config/local-reminder`（遵循 `XDG_CONFIG_HOME`） |
-| Windows | `%APPDATA%\local-reminder` |
+| macOS | `~/Library/Application Support/my-memory` |
+| Linux | `~/.config/my-memory`（遵循 `XDG_CONFIG_HOME`） |
+| Windows | `%APPDATA%\my-memory` |
 | Android | 应用私有配置目录 |
 
 可通过环境变量 `REMINDER_DATA_DIR` 指定其他目录。
