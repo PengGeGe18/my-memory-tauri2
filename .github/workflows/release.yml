@@ -76,6 +76,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Generate app icons
+        run: npx tauri icon
+
       - name: Build Tauri app
         run: npx tauri build ${{ matrix.args }}
 
@@ -165,6 +168,9 @@ jobs:
 
       - name: Initialize Android project
         run: npx tauri android init --ci
+
+      - name: Generate app icons
+        run: npx tauri icon
 
       - name: Build Android APK
         run: npx tauri android build --apk

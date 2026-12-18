@@ -395,7 +395,7 @@ fn deliver(app: &AppHandle, store: &Store, job: Job) {
             version: p.version,
             version_count: p.version_count,
         };
-        if let Err(err) = webhook::send(&p.webhook, &p.webhook_type, &msg) {
+        if let Err(err) = webhook::send(&p.webhook, &p.webhook_content, &msg) {
             entry.ok = false;
             entry.error = err.clone();
             eprintln!("        Webhook 发送失败: {err}");

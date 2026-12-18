@@ -22,13 +22,13 @@ export const deletePlan = (id: string) => invoke<void>("delete_plan", { id });
 
 export const reorderPlans = (ids: string[]) => invoke<void>("reorder_plans", { ids });
 
-export const testWebhook = (url: string, kind: string) =>
-  invoke<void>("test_webhook", { url, kind });
+export const testWebhook = (url: string, content: string) =>
+  invoke<void>("test_webhook", { url, content });
 
 export const listWebhooks = () => invoke<WebhookView[]>("list_webhooks");
 
-export const createWebhook = (name: string, url: string, kind: string) =>
-  invoke<Webhook>("create_webhook", { name, url, kind });
+export const createWebhook = (name: string, url: string, content: string) =>
+  invoke<Webhook>("create_webhook", { name, url, content });
 
 export const deleteWebhook = (id: string) => invoke<void>("delete_webhook", { id });
 

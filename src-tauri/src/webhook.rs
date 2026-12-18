@@ -2,12 +2,6 @@ use chrono::{DateTime, Local};
 use serde_json::json;
 use std::time::Duration;
 
-pub const TYPE_AUTO: &str = "auto";
-pub const TYPE_GENERIC: &str = "generic";
-pub const TYPE_DINGTALK: &str = "dingtalk";
-pub const TYPE_WECOM: &str = "wecom";
-pub const TYPE_FEISHU: &str = "feishu";
-
 /// 提醒消息
 #[derive(Debug, Clone)]
 pub struct Message {
@@ -32,13 +26,6 @@ impl Message {
     }
 }
 
-pub fn valid_type(kind: &str) -> bool {
-    matches!(
-        kind,
-        TYPE_AUTO | TYPE_GENERIC | TYPE_DINGTALK | TYPE_WECOM | TYPE_FEISHU
-    )
-}
-
 /// 校验 Webhook 地址：仅允许 http/https，且必须包含主机名
 pub fn valid_url(url: &str) -> bool {
     let lower = url.trim().to_lowercase();
@@ -53,29 +40,40 @@ pub fn valid_url(url: &str) -> bool {
     !host.is_empty() && !host.contains(char::is_whitespace)
 }
 
-/// 根据地址自动识别 Webhook 类型
-pub fn detect(url: &str) -> &'static str {
-    let lower = url.to_lowercase();
-    if lower.contains("dingtalk") {
-        return TYPE_DINGTALK;
+/// 校验请求体模板：允许为空（使用默认 JSON），非空时必须是合法 JSON
+pub fn validate_template(template: &str) -> Result<(), String> {
+    if template.trim().is_empty() {
+        return Ok(());
     }
-    if lower.contains("qyapi.weixin.qq.com") || lower.contains("wecom") {
-        return TYPE_WECOM;
-    }
-    if lower.contains("feishu") || lower.contains("larksuite") {
-        return TYPE_FEISHU;
-    }
-    TYPE_GENERIC
+    serde_json::from_str::<serde_json::Value>(template)
+        .map(|_| ())
+        .map_err(|e| format!("请求体模板不是合法 JSON: {e}"))
+}
+
+/// 用消息内容替换模板变量，变量值按 JSON 字符串转义
+pub fn render_template(template: &str, m: &Message) -> String {
+    template
+        .replace("{{title}}", &json_escape(&m.title))
+        .replace("{{content}}", &json_escape(&m.content))
+        .replace(
+            "{{time}}",
+            &json_escape(&m.time.format("%Y-%m-%d %H:%M:%S").to_string()),
+        )
+}
+
+fn json_escape(value: &str) -> String {
+    let quoted = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    quoted[1..quoted.len().saturating_sub(1)].to_string()
 }
 
 /// 发送 Webhook 通知
-pub fn send(url: &str, kind: &str, msg: &Message) -> Result<(), String> {
-    let kind = if kind.is_empty() || kind == TYPE_AUTO {
-        detect(url)
+pub fn send(url: &str, template: &str, msg: &Message) -> Result<(), String> {
+    let body = if template.trim().is_empty() {
+        default_body(msg)
     } else {
-        kind
+        render_template(template, msg)
     };
-    let payload = build_payload(kind, msg);
+    validate_template(&body)?;
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -84,7 +82,7 @@ pub fn send(url: &str, kind: &str, msg: &Message) -> Result<(), String> {
     let resp = client
         .post(url)
         .header("Content-Type", "application/json")
-        .body(payload)
+        .body(body)
         .send()
         .map_err(|e| format!("请求失败: {e}"))?;
 
@@ -107,30 +105,18 @@ pub fn send(url: &str, kind: &str, msg: &Message) -> Result<(), String> {
     Ok(())
 }
 
-fn build_payload(kind: &str, m: &Message) -> String {
-    let text = build_text(m);
-    match kind {
-        TYPE_DINGTALK | TYPE_WECOM => json!({
-            "msgtype": "text",
-            "text": { "content": text }
-        })
-        .to_string(),
-        TYPE_FEISHU => json!({
-            "msg_type": "text",
-            "content": { "text": text }
-        })
-        .to_string(),
-        _ => json!({
-            "title": m.title,
-            "content": m.content,
-            "text": text,
-            "planId": m.plan_id,
-            "time": m.time.to_rfc3339(),
-            "version": m.version,
-            "versionCount": m.version_count
-        })
-        .to_string(),
-    }
+/// 未配置模板时的默认请求体
+fn default_body(m: &Message) -> String {
+    json!({
+        "title": m.title,
+        "content": m.content,
+        "text": build_text(m),
+        "planId": m.plan_id,
+        "time": m.time.to_rfc3339(),
+        "version": m.version,
+        "versionCount": m.version_count
+    })
+    .to_string()
 }
 
 fn build_text(m: &Message) -> String {

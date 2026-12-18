@@ -182,7 +182,7 @@ export async function renderList(host: HTMLElement) {
             });
             return;
           }
-          await testWebhook(plan.webhook, plan.webhookType || "auto");
+          await testWebhook(plan.webhook, plan.webhookContent ?? "");
           toast(t("Webhook 测试消息已发送", "Test webhook message sent"));
           break;
         }

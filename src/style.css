@@ -384,7 +384,8 @@ button svg {
 }
 
 input,
-select {
+select,
+textarea {
   width: 100%;
   padding: 9px 11px;
   border: none;
@@ -396,13 +397,43 @@ select {
   outline: none;
 }
 
+textarea {
+  min-height: 110px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   box-shadow: 0 0 0 2px var(--selection);
 }
 
-input::placeholder {
+input::placeholder,
+textarea::placeholder {
   color: var(--tertiary);
+}
+
+/* 平台预设标签 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chip:hover {
+  background: var(--selection);
+  color: var(--accent);
 }
 
 .hidden {

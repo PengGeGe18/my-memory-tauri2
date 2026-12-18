@@ -215,7 +215,7 @@ pub fn create_plan(state: tauri::State<'_, AppState>, input: NewPlanInput) -> Re
         stop_time,
         webhook_id: String::new(),
         webhook: String::new(),
-        webhook_type: webhook::TYPE_AUTO.to_string(),
+        webhook_content: String::new(),
         main_time: start_time,
         version: 1,
         version_count: 0,
@@ -225,7 +225,7 @@ pub fn create_plan(state: tauri::State<'_, AppState>, input: NewPlanInput) -> Re
     if let Some(hook) = &hook {
         plan.webhook_id = hook.id.clone();
         plan.webhook = hook.url.clone();
-        plan.webhook_type = hook.kind.clone();
+        plan.webhook_content = hook.content.clone();
     }
 
     let cal: Option<Calendar> = state.calendar.get();
@@ -320,11 +320,11 @@ pub fn reorder_plans(state: tauri::State<'_, AppState>, ids: Vec<String>) -> Res
 
 /// 测试 Webhook 地址
 #[tauri::command]
-pub async fn test_webhook(url: String, kind: String) -> Result<(), String> {
+pub async fn test_webhook(url: String, content: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         webhook::send(
             &url,
-            &kind,
+            &content,
             &webhook::Message::simple("测试提醒", "这是一条 Webhook 测试消息"),
         )
     })
@@ -352,21 +352,18 @@ pub fn create_webhook(
     state: tauri::State<'_, AppState>,
     name: String,
     url: String,
-    kind: String,
+    content: String,
 ) -> Result<Webhook, String> {
     let name = name.trim().to_string();
     let url = url.trim().to_string();
+    let content = content.trim().to_string();
     if name.is_empty() {
         return Err("名称不能为空".to_string());
     }
     if !webhook::valid_url(&url) {
         return Err("Webhook 需为合法的 http:// 或 https:// 地址".to_string());
     }
-    let kind = if webhook::valid_type(&kind) {
-        kind
-    } else {
-        webhook::TYPE_AUTO.to_string()
-    };
+    webhook::validate_template(&content)?;
 
     let (db, _) = state.store.read()?;
     if db.webhooks.iter().any(|w| w.name == name) {
@@ -378,7 +375,7 @@ pub fn create_webhook(
         id: new_id(),
         name,
         url,
-        kind,
+        content,
         created_at: now,
         updated_at: now,
     };
@@ -590,6 +587,7 @@ fn validate_backup(backup: &BackupIn) -> Result<(), String> {
         if !p.webhook.is_empty() && !webhook::valid_url(&p.webhook) {
             return Err(format!("提醒「{}」的 Webhook 地址无效", p.title));
         }
+        webhook::validate_template(&p.webhook_content)?;
     }
 
     let mut hook_ids = std::collections::HashSet::new();
@@ -603,6 +601,7 @@ fn validate_backup(backup: &BackupIn) -> Result<(), String> {
         if !webhook::valid_url(&w.url) {
             return Err(format!("Webhook「{}」的地址无效", w.name));
         }
+        webhook::validate_template(&w.content)?;
     }
     Ok(())
 }

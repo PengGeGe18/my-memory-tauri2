@@ -92,8 +92,9 @@ pub struct Plan {
     pub webhook_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub webhook: String,
+    /// Webhook 请求体模板，随提醒保存，删除 Webhook 后仍可用
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub webhook_type: String,
+    pub webhook_content: String,
     /// 当前版本（主提醒）的触发时间
     pub main_time: DateTime<Local>,
     /// 主提醒版本号
@@ -141,8 +142,9 @@ pub struct Webhook {
     pub id: String,
     pub name: String,
     pub url: String,
-    #[serde(rename = "type")]
-    pub kind: String,
+    /// JSON 请求体模板，支持 {{title}} / {{content}} / {{time}} 变量
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
     pub created_at: DateTime<Local>,
     pub updated_at: DateTime<Local>,
 }

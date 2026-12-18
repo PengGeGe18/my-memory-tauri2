@@ -267,7 +267,7 @@ mod tests {
             stop_time: None,
             webhook_id: String::new(),
             webhook: String::new(),
-            webhook_type: String::new(),
+            webhook_content: String::new(),
             main_time: start,
             version: 1,
             version_count: 0,

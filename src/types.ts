@@ -12,7 +12,7 @@ export interface Plan {
   stopTime?: string | null;
   webhookId?: string;
   webhook?: string;
-  webhookType?: string;
+  webhookContent?: string;
   mainTime: string;
   version: number;
   versionCount: number;
@@ -43,7 +43,7 @@ export interface Webhook {
   id: string;
   name: string;
   url: string;
-  type: string;
+  content?: string;
   createdAt: string;
   updatedAt: string;
 }

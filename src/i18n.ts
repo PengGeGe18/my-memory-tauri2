@@ -63,33 +63,10 @@ export function repeatChoices(): Choice[] {
   ];
 }
 
-export function webhookTypeChoices(): Choice[] {
-  if (isEn()) {
-    return [
-      { key: "auto", title: "Auto detect" },
-      { key: "generic", title: "Generic" },
-      { key: "dingtalk", title: "DingTalk" },
-      { key: "wecom", title: "WeCom" },
-      { key: "feishu", title: "Feishu" },
-    ];
-  }
-  return [
-    { key: "auto", title: "自动识别" },
-    { key: "generic", title: "通用" },
-    { key: "dingtalk", title: "钉钉" },
-    { key: "wecom", title: "企业微信" },
-    { key: "feishu", title: "飞书" },
-  ];
-}
-
 export function cycleTitle(key?: string): string {
   if (!key) return "";
   const found = cycleChoices().find((c) => c.key === key) ?? repeatChoices().find((c) => c.key === key);
   return found?.title ?? key;
-}
-
-export function webhookTypeLabel(key: string): string {
-  return webhookTypeChoices().find((c) => c.key === key)?.title ?? key;
 }
 
 export function labelOf(choices: Choice[], key: string): string {
