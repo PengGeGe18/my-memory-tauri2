@@ -6,6 +6,9 @@
 
 ```
 package.json /Cargo.toml / tauri.conf.json 建议打包前版本号保持一致
+
+V=1.0.3 && sed -i '' -E "s/\"version\": \"[^\"]+\"/\"version\": \"$V\"/" package.json src-tauri/tauri.conf.json && sed -i '' -E "s/^version = \".*\"/version = \"$V\"/" src-tauri/Cargo.toml && (cd src-tauri && cargo build)
+
 ```
 
 

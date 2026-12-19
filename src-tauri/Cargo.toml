@@ -1,6 +1,6 @@
 [package]
 name = "my-memory"
-version = "1.0.1"
+version = "1.0.3"
 description = "本地定时提醒系统"
 authors = ["PengGeGe"]
 edition = "2021"
