@@ -92,13 +92,16 @@ pub fn send(url: &str, template: &str, msg: &Message) -> Result<(), String> {
         return Err(format!("HTTP {}: {}", status.as_u16(), snippet(&body)));
     }
 
-    // 钉钉/企业微信/飞书成功时返回 errcode/code = 0，非 0 视为失败
+    // 钉钉/企业微信用 errcode=0 表示成功；飞书用 code=0，Bark 用 code=200
     if let Ok(probe) = serde_json::from_str::<serde_json::Value>(&body) {
-        for key in ["errcode", "code"] {
-            if let Some(code) = probe.get(key).and_then(|v| v.as_i64()) {
-                if code != 0 {
-                    return Err(format!("Webhook 返回错误: {}", snippet(&body)));
-                }
+        if let Some(code) = probe.get("errcode").and_then(|v| v.as_i64()) {
+            if code != 0 {
+                return Err(format!("Webhook 返回错误: {}", snippet(&body)));
+            }
+        }
+        if let Some(code) = probe.get("code").and_then(|v| v.as_i64()) {
+            if code != 0 && code != 200 {
+                return Err(format!("Webhook 返回错误: {}", snippet(&body)));
             }
         }
     }

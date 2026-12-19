@@ -147,53 +147,29 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Decode Android keystore (optional)
-        env:
-          ANDROID_SIGNING_KEY_JKS_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_JKS_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$ANDROID_SIGNING_KEY_JKS_BASE64" ]; then
-            echo "未配置签名密钥，将生成未签名 APK"
-            exit 0
-          fi
-          echo "$ANDROID_SIGNING_KEY_JKS_BASE64" | base64 --decode > release_keystore.jks
-          {
-            echo "TAURI_ANDROID_KEYSTORE_PATH=${{ github.workspace }}/release_keystore.jks"
-            echo "TAURI_ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
-            echo "TAURI_ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
-            echo "TAURI_ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
-          } >> "$GITHUB_ENV"
-
       - name: Initialize Android project
         run: npx tauri android init --ci
-
-      - name: Setup Android signing
-        env:
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          python3 scripts/patch-android-signing.py
-          if [ -z "$ANDROID_KEY_BASE64" ]; then
-            echo "::warning::ANDROID_KEY_BASE64 未配置，将构建未签名 APK"
-            exit 0
-          fi
-          printf '%s' "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
-          {
-            echo "keyAlias=$ANDROID_KEY_ALIAS"
-            echo "password=$ANDROID_KEYSTORE_PASSWORD"
-            echo "keyPassword=$ANDROID_KEY_PASSWORD"
-            echo "storeFile=$RUNNER_TEMP/keystore.jks"
-          } > src-tauri/gen/android/keystore.properties
 
       - name: Generate app icons
         run: npx tauri icon
 
+      - name: Prepare Android project
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_SIGNING_KEY_JKS_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_JKS_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: node scripts/android-prepare.mjs
+
       - name: Build Android APK
         run: npx tauri android build --apk
+
+      - name: Verify APK signature
+        if: env.SIGNING_ENABLED == 'true'
+        run: |
+          APK=$(ls src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk | head -1)
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK"
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v7
